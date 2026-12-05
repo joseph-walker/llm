@@ -227,14 +227,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .unzip();
 
         let w = tape.leaf(weights.clone());
-        let logits = tape.rows(
-            w,
-            &given
-        );
-        let loss = tape.cross_entropy(
-            logits,
-            &expected
-        );
+        let logits = tape.rows(w, &given);
+        let loss = tape.cross_entropy(logits, &expected);
 
         tape.backward(loss);
 
@@ -244,6 +238,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         weights.sub(tape.gradient(w));
     }
+
+    println!("{}", weights);
 
     Ok(())
 }

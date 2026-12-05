@@ -81,13 +81,39 @@ pub struct Matrix {
 
 impl Display for Matrix {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let max_cols = 10;
+
         for i in 0..self.rows {
             write!(f, "[ ")?;
 
-            for j in 0..self.cols {
-                write!(f, "{:.2}", self.at(i, j))?;
+            let col_range: Vec<Option<usize>> = if self.cols > max_cols {
+                let mut r = (0..max_cols - 1).map(|i| Some(i)).collect::<Vec<_>>();
 
-                if j < self.cols - 1 {
+                r.push(None);
+                r.push(Some(self.cols - 1));
+
+                r
+            } else {
+                (0..self.cols).map(|i| Some(i)).collect::<Vec<_>>()
+            };
+
+            for (idx, maybe_j) in col_range.iter().enumerate() {
+                match *maybe_j {
+                    Some(j) => {
+                        let val = self.at(i, j);
+
+                        if val < 0.0 {
+                            write!(f, "{:.3}", self.at(i, j))?;
+                        } else {
+                            write!(f, " {:.3}", self.at(i, j))?;
+                        }
+                    }
+                    None => {
+                        write!(f, "...")?;
+                    }
+                }
+
+                if idx < col_range.len() - 1 {
                     write!(f, ", ")?;
                 }
             }
@@ -245,7 +271,10 @@ mod test {
     // This test doesn't assert anything; it just pretty prints an example
     // Run cargo test -- --show-output to see test output
     fn it_pretty_prints_matrices() {
-        let mtx = build_fixture_matrix();
+        let mut mtx = build_fixture_matrix();
+
+        // Negative signs shouldn't throw off the alignment
+        *mtx.at_mut(1, 1) *= -1.0;
 
         println!("{}", mtx);
     }
