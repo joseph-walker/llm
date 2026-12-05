@@ -1,0 +1,277 @@
+use std::fmt::Display;
+
+pub trait VecOps {
+    fn sum(&self) -> f64;
+    fn add(&mut self, vec: &[f64]) -> &mut [f64];
+    fn add_scalar(&mut self, scalar: f64) -> &mut [f64];
+    fn sub(&mut self, vec: &[f64]) -> &mut [f64];
+    fn sub_scalar(&mut self, scalar: f64) -> &mut [f64];
+    fn mult(&mut self, vec: &[f64]) -> &mut [f64];
+    fn mult_scalar(&mut self, scalar: f64) -> &mut [f64];
+    fn div(&mut self, vec: &[f64]) -> &mut [f64];
+    fn div_scalar(&mut self, scalar: f64) -> &mut [f64];
+}
+
+pub fn apply<F>(this: &mut [f64], mut f: F) -> &mut [f64]
+where
+    F: FnMut(f64) -> f64,
+{
+    for x in this.iter_mut() {
+        *x = f(*x);
+    }
+
+    this
+}
+
+pub fn apply_vec<'a, 'b, F>(this: &'a mut [f64], vec: &'b [f64], mut f: F) -> &'a mut [f64]
+where
+    F: FnMut(f64, f64) -> f64,
+{
+    for (this, &that) in this.iter_mut().zip(vec.iter()) {
+        *this = f(*this, that);
+    }
+
+    this
+}
+
+impl VecOps for [f64] {
+    fn sum(&self) -> f64 {
+        self.iter().fold(0.0, |a, b| a + b)
+    }
+
+    fn add_scalar(&mut self, scalar: f64) -> &mut Self {
+        apply(self, |x| x + scalar)
+    }
+
+    fn sub_scalar(&mut self, scalar: f64) -> &mut Self {
+        apply(self, |x| x - scalar)
+    }
+
+    fn mult_scalar(&mut self, scalar: f64) -> &mut Self {
+        apply(self, |x| x * scalar)
+    }
+
+    fn div_scalar(&mut self, scalar: f64) -> &mut Self {
+        apply(self, |x| x / scalar)
+    }
+
+    fn add(&mut self, vec: &[f64]) -> &mut Self {
+        apply_vec(self, vec, |a, b| a + b)
+    }
+
+    fn sub(&mut self, vec: &[f64]) -> &mut Self {
+        apply_vec(self, vec, |a, b| a + b)
+    }
+
+    fn mult(&mut self, vec: &[f64]) -> &mut Self {
+        apply_vec(self, vec, |this, that| this * that)
+    }
+
+    fn div(&mut self, vec: &[f64]) -> &mut Self {
+        apply_vec(self, vec, |this, that| this / that)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Matrix {
+    rows: usize,
+    cols: usize,
+    data: Vec<f64>,
+}
+
+impl Display for Matrix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for i in 0..self.rows {
+            write!(f, "[ ")?;
+
+            for j in 0..self.cols {
+                write!(f, "{:.2}", self.at(i, j))?;
+
+                if j < self.cols - 1 {
+                    write!(f, ", ")?;
+                }
+            }
+
+            writeln!(f, " ]")?;
+        }
+
+        Ok(())
+    }
+}
+
+impl Matrix {
+    pub fn new_zero(rows: usize, cols: usize) -> Self {
+        Matrix::new_fill(rows, cols, 0.0)
+    }
+
+    pub fn new_fill(rows: usize, cols: usize, val: f64) -> Self {
+        Matrix {
+            rows,
+            cols,
+            data: vec![val; rows * cols],
+        }
+    }
+
+    pub fn new(rows: usize, cols: usize, data: &[f64]) -> Self {
+        Matrix {
+            rows,
+            cols,
+            data: data.to_owned(),
+        }
+    }
+
+    pub fn fill(&mut self, fill: f64) -> &mut Self {
+        self.data.fill(fill);
+        self
+    }
+
+    pub fn dim(&self) -> (usize, usize) {
+        (self.rows, self.cols)
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    pub fn at(&self, row: usize, col: usize) -> f64 {
+        self.data[row * self.cols + col]
+    }
+
+    pub fn at_mut(&mut self, row: usize, col: usize) -> &mut f64 {
+        &mut self.data[row * self.cols + col]
+    }
+
+    pub fn row(&self, row: usize) -> &[f64] {
+        &self.data[row * self.cols..(row + 1) * self.cols]
+    }
+
+    pub fn row_mut(&mut self, row: usize) -> &mut [f64] {
+        &mut self.data[row * self.cols..(row + 1) * self.cols]
+    }
+
+    pub fn add_scalar(&mut self, scalar: f64) -> &mut Self {
+        self.apply(|x| x + scalar)
+    }
+
+    pub fn sub_scalar(&mut self, scalar: f64) -> &mut Self {
+        self.apply(|x| x - scalar)
+    }
+
+    pub fn mult_scalar(&mut self, scalar: f64) -> &mut Self {
+        self.apply(|x| x * scalar)
+    }
+
+    pub fn div_scalar(&mut self, scalar: f64) -> &mut Self {
+        self.apply(|x| x / scalar)
+    }
+
+    pub fn sub(&mut self, mtx: &Matrix) -> &mut Self {
+        self.apply_mtx(mtx, |x, y| x - y)
+    }
+
+    pub fn apply<F>(&mut self, mut f: F) -> &mut Self
+    where
+        F: FnMut(f64) -> f64,
+    {
+        for x in self.data.iter_mut() {
+            *x = f(*x);
+        }
+
+        self
+    }
+
+    pub fn apply_mtx<F>(&mut self, mtx: &Matrix, mut f: F) -> &mut Self
+    where
+        F: FnMut(f64, f64) -> f64,
+    {
+        for (this, &that) in self.data.iter_mut().zip(mtx.data.iter()) {
+            *this = f(*this, that);
+        }
+
+        self
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn build_fixture_matrix() -> Matrix {
+        Matrix::new(3, 3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
+    }
+
+    #[test]
+    fn it_gets_data_from_row_and_column() {
+        let mtx = build_fixture_matrix();
+
+        assert_eq!(mtx.at(0, 0), 1.0);
+        assert_eq!(mtx.at(1, 1), 5.0);
+        assert_eq!(mtx.at(2, 2), 9.0);
+        assert_eq!(mtx.at(0, 2), 3.0);
+    }
+
+    #[test]
+    fn it_can_mutate_data_at_row_and_column() {
+        let mut mtx = build_fixture_matrix();
+
+        *mtx.at_mut(0, 2) = 42.0;
+
+        assert_eq!(mtx.at(0, 2), 42.0);
+    }
+
+    #[test]
+    fn it_can_do_scalar_operations() {
+        let mut mtx = build_fixture_matrix();
+
+        mtx.add_scalar(4.0)
+            .mult_scalar(2.0)
+            .sub_scalar(2.0)
+            .div_scalar(2.0);
+
+        // Position (0, 1) = 2
+        // (((2 + 4) * 2) - 2) / 2 = 5
+        assert_eq!(mtx.at(0, 1), 5.0);
+
+        // Position (1, 2) = 6
+        // (((6 + 4) * 2) - 2) / 2 = 9
+        assert_eq!(mtx.at(1, 2), 9.0);
+    }
+
+    #[test]
+    // This test doesn't assert anything; it just pretty prints an example
+    // Run cargo test -- --show-output to see test output
+    fn it_pretty_prints_matrices() {
+        let mtx = build_fixture_matrix();
+
+        println!("{}", mtx);
+    }
+
+    #[test]
+    fn it_operates_on_row_vectors() {
+        let mut mtx = build_fixture_matrix();
+        let row = mtx.row_mut(0);
+
+        row.add_scalar(4.0)
+            .mult_scalar(2.0)
+            .sub_scalar(2.0)
+            .div_scalar(2.0);
+
+        assert_eq!(mtx.at(0, 1), 5.0);
+        assert_eq!(mtx.at(1, 2), 6.0);
+    }
+
+    #[test]
+    fn it_operates_pairwise_on_row_vectors() {
+        let mut mtx = build_fixture_matrix();
+
+        mtx.row_mut(0).add(&[1.0, 2.0, 3.0]);
+
+        assert_eq!(mtx.at(0, 0), 2.0);
+        assert_eq!(mtx.at(0, 1), 4.0);
+        assert_eq!(mtx.at(0, 2), 6.0);
+    }
+}
