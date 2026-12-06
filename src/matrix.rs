@@ -27,6 +27,8 @@ pub fn apply_vec<'a, 'b, F>(this: &'a mut [f64], vec: &'b [f64], mut f: F) -> &'
 where
     F: FnMut(f64, f64) -> f64,
 {
+    assert!(this.len() == vec.len());
+
     for (this, &that) in this.iter_mut().zip(vec.iter()) {
         *this = f(*this, that);
     }
@@ -171,6 +173,14 @@ impl Matrix {
         &mut self.data[row * self.cols + col]
     }
 
+    pub fn raw(&self) -> &[f64] {
+        self.data.as_slice()
+    }
+
+    pub fn raw_mut(&mut self) -> &mut [f64] {
+        self.data.as_mut_slice()
+    }
+
     pub fn row(&self, row: usize) -> &[f64] {
         &self.data[row * self.cols..(row + 1) * self.cols]
     }
@@ -195,10 +205,55 @@ impl Matrix {
         self.apply(|x| x / scalar)
     }
 
+    pub fn add(&mut self, mtx: &Matrix) -> &mut Self {
+        self.apply_mtx(mtx, |x, y| x + y)
+    }
+
     pub fn sub(&mut self, mtx: &Matrix) -> &mut Self {
         self.apply_mtx(mtx, |x, y| x - y)
     }
 
+    pub fn mult(&mut self, mtx: &Matrix) -> &mut Self {
+        self.apply_mtx(mtx, |x, y| x * y)
+    }
+
+    pub fn mat_mul(&self, mtx: &Matrix) -> Self {
+        let dim_n = self.rows;
+        let dim_m = self.cols;
+        let dim_k = mtx.cols;
+
+        // Assert valid matrix multiplication dimensions
+        assert!(mtx.rows == self.cols);
+
+        let mut out = Matrix::new_zero(dim_n, dim_k);
+
+        // Matrix multiplication algorithm
+        // Try not to stare at it too hard
+        for i in 0..dim_n {
+            for k in 0..dim_m {
+                for j in 0..dim_k {
+                    *out.at_mut(i, j) += self.at(i, k) * mtx.at(k, j);
+                }
+            }
+        }
+
+        out
+    }
+
+    pub fn reshape(&mut self, rows: usize, cols: usize) -> &mut Self {
+        assert_eq!(
+            rows * cols,
+            self.data.len(),
+            "Cannot reshape {} items to a {rows} x {cols} Matrix",
+            self.data.len()
+        );
+
+        self.rows = rows;
+        self.cols = cols;
+        self
+    }
+
+    /// Apply a monadic element-wise operation to every element in the matrix
     pub fn apply<F>(&mut self, mut f: F) -> &mut Self
     where
         F: FnMut(f64) -> f64,
@@ -210,10 +265,15 @@ impl Matrix {
         self
     }
 
+    /// Apply a dyadic operation to a pairwise union of this matrix and an input matrix
     pub fn apply_mtx<F>(&mut self, mtx: &Matrix, mut f: F) -> &mut Self
     where
         F: FnMut(f64, f64) -> f64,
     {
+        // Pairwise operations only make sense when the matrices are of the same shape
+        // Otherwise, panic.
+        assert!(self.dim() == mtx.dim());
+
         for (this, &that) in self.data.iter_mut().zip(mtx.data.iter()) {
             *this = f(*this, that);
         }
@@ -302,5 +362,20 @@ mod test {
         assert_eq!(mtx.at(0, 0), 2.0);
         assert_eq!(mtx.at(0, 1), 4.0);
         assert_eq!(mtx.at(0, 2), 6.0);
+    }
+
+    #[test]
+    fn it_matrix_multiplies() {
+        let a = Matrix::new(2, 2, &[1.0, 2.0, 3.0, 4.0]);
+        let b = Matrix::new(2, 2, &[5.0, 6.0, 7.0, 8.0]);
+
+        let result = a.mat_mul(&b);
+
+        println!("{result}");
+
+        assert_eq!(result.at(0, 0), 19.0);
+        assert_eq!(result.at(0, 1), 22.0);
+        assert_eq!(result.at(1, 0), 43.0);
+        assert_eq!(result.at(1, 1), 50.0);
     }
 }

@@ -6,8 +6,24 @@ enum NodeOrigin {
     /// A Leaf node is an input to an equation - the independent variable
     /// Leaf nodes do not propagate backward
     Leaf,
+
+    /// Argument 0 is a handle, argument 1 is a Vec<row_index>
     Rows(usize, Vec<usize>),
+
+    /// Argument 0 is a handle, argument 1 is a Vec<col_index>
     CrossEntropy(usize, Vec<usize>),
+
+    /// Both arguments are handles
+    MatMul(usize, usize),
+
+    /// Both arguments are handles
+    Add(usize, usize),
+
+    /// Argument is a handle
+    Tanh(usize),
+
+    /// Argument is a handle
+    Reshape(usize)
 }
 
 #[derive(Debug)]
@@ -77,6 +93,8 @@ impl Tape {
     pub fn cross_entropy(&mut self, logits_handle: usize, targets: &[usize]) -> usize {
         let logits = self.value(logits_handle);
 
+        assert_eq!(logits.rows(), targets.len(), "Mismatch in logits and targets");
+
         let mut total = 0.0;
 
         for r in 0..logits.rows() {
@@ -89,6 +107,43 @@ impl Tape {
             Matrix::new(1, 1, &[total / logits.rows() as f64]),
             NodeOrigin::CrossEntropy(logits_handle, targets.to_vec()),
         )
+    }
+
+    /// Computes the matrix multiplication of two given Matrices.
+    pub fn mat_mul(&mut self, handle_a: usize, handle_b: usize) -> usize {
+        let a = &self.values[handle_a];
+        let b = &self.values[handle_b];
+
+        let out = a.mat_mul(b);
+
+        self.push(out, NodeOrigin::MatMul(handle_a, handle_b))
+    }
+
+    /// Add two matrices together
+    pub fn add(&mut self, handle_a: usize, handle_b: usize) -> usize {
+        // The node needs to own its value, and add() needs to mutate
+        let mut a = self.values[handle_a].clone();
+
+        a.add(&self.values[handle_b]);
+
+        self.push(a, NodeOrigin::Add(handle_a, handle_b))
+    }
+
+    /// Compute tanh on every element of a matrix
+    pub fn tanh(&mut self, handle: usize) -> usize {
+        let mut mtx = self.values[handle].clone();
+
+        mtx.apply(|x| x.tanh());
+
+        self.push(mtx, NodeOrigin::Tanh(handle))
+    }
+
+    pub fn reshape(&mut self, handle: usize, rows: usize, cols: usize) -> usize {
+        let mut mtx = self.values[handle].clone();
+
+        mtx.reshape(rows, cols);
+
+        self.push(mtx, NodeOrigin::Reshape(handle))
     }
 
     pub fn backward(&mut self, from: usize) {
@@ -109,11 +164,11 @@ impl Tape {
                 //
                 // The first row is forwarded twice, because it was referenced twice:
                 // Current Gradient, Row 0 -> Parent Gradient, Row 0
-                // Current Gradient, Row 0 -> Parent Gradient, Row 0
+                // Current Gradient, Row 1 -> Parent Gradient, Row 0
                 //
                 // Then the last rows are forwarded:
                 // Current Gradient, Row 2 -> Parent Gradient, Row 2
-                // Current Gradient, Row 1 -> Parent Gradient, Row 1
+                // Current Gradient, Row 3 -> Parent Gradient, Row 1
                 NodeOrigin::Rows(handle, indices) => {
                     let parent_grad = &mut gradients[*handle];
 
@@ -159,6 +214,75 @@ impl Tape {
                         *logits_grad.at_mut(r, targets[r]) -= g / b;
                     }
                 }
+
+                // Backward propagation of matrix multiplication is equal to the gradient of the
+                // current node * the transposition of the multiplicand - this is the partial
+                // derivate of matrix multiplication for a and b.
+                //
+                // grad[a] = grad * B_transpose
+                // grad[b] = A_transpose * grad
+                NodeOrigin::MatMul(handle_a, handle_b) => {
+                    let a = &self.values[*handle_a];
+                    let b = &self.values[*handle_b];
+
+                    let dim_n = a.rows();
+                    let dim_m = a.cols();
+                    let dim_k = b.cols();
+
+                    // In place transposition & multiplication - grad * B_transpose
+                    let a_grad = &mut gradients[*handle_a];
+                    for i in 0..dim_n {
+                        for k in 0..dim_m {
+                            for j in 0..dim_k {
+                                *a_grad.at_mut(i, k) += g.at(i, j) * b.at(k, j);
+                            }
+                        }
+                    }
+
+                    // In place transposition & multiplication - A_transpose * grad
+                    let b_grad = &mut gradients[*handle_b];
+                    for i in 0..dim_n {
+                        for k in 0..dim_m {
+                            for j in 0..dim_k {
+                                *b_grad.at_mut(k, j) += a.at(i, k) * g.at(i, j);
+                            }
+                        }
+                    }
+                }
+
+                // Backward propagation of an Add operation simply adds the current
+                // gradient to both parent nodes' gradients
+                NodeOrigin::Add(handle_a, handle_b) => {
+                    let a = &mut gradients[*handle_a];
+                    a.add(g);
+
+                    let b = &mut gradients[*handle_b];
+                    b.add(g);
+                }
+
+                // Backward propagation of tanh is equal to the partial derivative
+                // of tanh, which is sech^2 - equivalent to 1 - tanh^2
+                NodeOrigin::Tanh(handle) => {
+                    let mut mtx = self.values[i].clone();
+                    let grad = &mut gradients[*handle];
+
+                    // g * (1 - tanh^2)
+                    mtx.apply(|x| 1.0 - x.powi(2));
+                    mtx.mult(&g);
+
+                    grad.add(&mtx);
+                }
+
+                // Backward on a reshape forwards this gradient to the parent, back in
+                // the parent node's shape
+                NodeOrigin::Reshape(handle) => {
+                    let grad = &mut gradients[*handle];
+
+                    // Propagate the reshaped gradient back to the raw representation
+                    // of the parent gradient, ignoring dimensions
+                    grad.raw_mut().add(g.raw());
+                }
+
                 NodeOrigin::Leaf => (),
             }
         }
@@ -174,6 +298,26 @@ impl Tape {
         self.values.len() - 1
     }
 
+    pub fn learn(&mut self, handle: usize, learning_rate: f64) {
+        let gradient = &self.gradients[handle];
+
+        self.values[handle].apply_mtx(gradient, |v, g| v - learning_rate * g);
+    }
+
+    pub fn checkpoint(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn rewind(&mut self, keep: usize) {
+        self.values.truncate(keep);
+        self.gradients.truncate(keep);
+        self.origins.truncate(keep);
+
+        for gradient in self.gradients.iter_mut() {
+            gradient.fill(0.0);
+        }
+    }
+
     pub fn value(&self, a: usize) -> &Matrix {
         &self.values[a]
     }
@@ -187,6 +331,14 @@ impl Tape {
 mod test {
     use super::*;
 
+    #[track_caller]
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 0.001,
+            "expected {expected}, got {actual}"
+        );
+    }
+
     #[test]
     fn uniform_logits() {
         let mut tape = Tape::new();
@@ -196,17 +348,17 @@ mod test {
 
         tape.backward(e);
 
-        assert!(tape.value(e).at(0, 0) - 1.386294 < 0.001);
+        assert_close(tape.value(e).at(0, 0), 1.386294);
 
         let grad = tape.gradient(l);
 
         // Expected:
         // [ 0.125, -0.375,  0.125,  0.125 ]
         // [ 0.125,  0.125,  0.125, -0.375 ]
-        assert!(grad.at(0, 0) - 0.125 < 0.001);
-        assert!(grad.at(0, 1) + 0.375 < 0.001);
-        assert!(grad.at(0, 2) - 0.125 < 0.001);
-        assert!(grad.at(1, 3) + 0.375 < 0.001);
+        assert_close(grad.at(0, 0), 0.125);
+        assert_close(grad.at(0, 1), -0.375);
+        assert_close(grad.at(0, 2), 0.125);
+        assert_close(grad.at(1, 3), -0.375);
     }
 
     #[test]
@@ -223,7 +375,7 @@ mod test {
 
         tape.backward(e);
 
-        assert!(tape.value(e).at(0, 0) - 1.407606 < 0.001);
+        assert_close(tape.value(e).at(0, 0), 1.407606);
 
         let grad = tape.gradient(w);
 
@@ -231,9 +383,81 @@ mod test {
         // [ -0.273313,  0.163152,  0.110161 ]
         // [  0.000000,  0.000000,  0.000000 ]
         // [  0.030010, -0.251757,  0.221747 ]
-        assert!(grad.at(0, 1) - 0.163152 < 0.001);
-        assert!(grad.at(1, 0) - 0.0 < 0.001);
-        assert!(grad.at(2, 0) - 0.03001 < 0.001);
-        assert!(grad.at(2, 2) - 0.221747 < 0.001);
+        assert_close(grad.at(0, 1), 0.163152);
+        assert_close(grad.at(1, 0), 0.0);
+        assert_close(grad.at(2, 0), 0.03001);
+        assert_close(grad.at(2, 2), 0.221747);
+    }
+
+    #[test]
+    fn mat_mult_backpropagation() {
+        let mut tape = Tape::new();
+
+        let a = tape.leaf(Matrix::new(1, 2, &[2.0, 3.0]));
+        let b = tape.leaf(Matrix::new(2, 1, &[4.0, 5.0]));
+        let m = tape.mat_mul(a, b);
+
+        tape.backward(m);
+
+        let grad_a = tape.gradient(a);
+        let grad_b = tape.gradient(b);
+
+        assert_close(grad_a.at(0, 0), 4.0);
+        assert_close(grad_a.at(0, 1), 5.0);
+        assert_close(grad_b.at(0, 0), 2.0);
+        assert_close(grad_b.at(1, 0), 3.0);
+    }
+
+    #[test]
+    fn add_operation() {
+        let mut tape = Tape::new();
+
+        let a = tape.leaf(Matrix::new(1, 1, &[2.0]));
+        let b = tape.leaf(Matrix::new(1, 1, &[3.0]));
+        let m = tape.add(a, b);
+
+        tape.backward(m);
+
+        let grad_a = tape.gradient(a);
+        let grad_b = tape.gradient(b);
+
+        assert_close(tape.value(m).at(0, 0), 5.0);
+        assert_close(grad_a.at(0, 0), 1.0);
+        assert_close(grad_b.at(0, 0), 1.0);
+    }
+
+    #[test]
+    fn tanh_operation() {
+        let mut tape = Tape::new();
+
+        let a = tape.leaf(Matrix::new(1, 1, &[0.5]));
+        let t = tape.tanh(a);
+
+        tape.backward(t);
+
+        let grad_a = tape.gradient(a);
+
+        assert_close(tape.value(t).at(0, 0), 0.462117);
+        assert_close(grad_a.at(0, 0), 0.786448);
+    }
+
+    #[test]
+    fn reshape_cross_entropy() {
+        let mut tape = Tape::new();
+
+        let a = tape.leaf(Matrix::new(1, 6, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
+        let r = tape.reshape(a, 2, 3);
+        let e = tape.cross_entropy(r, &[0, 2]);
+
+        tape.backward(e);
+
+        assert_eq!(tape.gradient(r).dim(), (2, 3));
+        assert_close(tape.value(e).at(0, 0), 1.407606);
+        
+        let grad = tape.gradient(a);
+
+        assert_close(grad.at(0, 0), -0.454985);
+        assert_close(grad.at(0, 1), 0.122364);
+        assert_close(grad.at(0, 2), 0.332620);
     }
 }
