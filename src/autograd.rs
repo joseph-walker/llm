@@ -1,7 +1,7 @@
 use crate::math::softmax;
 use crate::matrix::{Matrix, VecOps as _};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum NodeOrigin {
     /// A Leaf node is an input to an equation - the independent variable
     /// Leaf nodes do not propagate backward
@@ -23,10 +23,19 @@ enum NodeOrigin {
     Tanh(usize),
 
     /// Argument is a handle
-    Reshape(usize)
+    Reshape(usize),
+
+    /// Argument is a handle
+    Transpose(usize),
+
+    /// Argument 0 is a handle
+    Scale(usize, f64),
+
+    /// Argument is a handle
+    CausalSoftmax(usize),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Tape {
     values: Vec<Matrix>,
     gradients: Vec<Matrix>,
@@ -93,7 +102,11 @@ impl Tape {
     pub fn cross_entropy(&mut self, logits_handle: usize, targets: &[usize]) -> usize {
         let logits = self.value(logits_handle);
 
-        assert_eq!(logits.rows(), targets.len(), "Mismatch in logits and targets");
+        assert_eq!(
+            logits.rows(),
+            targets.len(),
+            "Mismatch in logits and targets"
+        );
 
         let mut total = 0.0;
 
@@ -107,6 +120,41 @@ impl Tape {
             Matrix::new(1, 1, &[total / logits.rows() as f64]),
             NodeOrigin::CrossEntropy(logits_handle, targets.to_vec()),
         )
+    }
+
+    /// Computes the causal softmax for an attention matrix, ie. a masked softmax
+    ///
+    /// Given:
+    /// [1, 2, 3]
+    /// [4, 5, 6]
+    /// [7, 8, 9]
+    ///
+    /// The causal softmax of each row is the lower left diagonal mask of the input
+    /// matrix softmax'ed:
+    /// [1.0, 0.00, 0.00]
+    /// [0.2, 0.70, 0.00]
+    /// [0.1, 0.24, 0.66]
+    pub fn causal_softmax(&mut self, handle: usize) -> usize {
+        let mtx = self.value(handle);
+        let (rows, cols) = mtx.dim();
+
+        // Causal softmax is a diagonal operation so is only valid for square matrices
+        assert_eq!(rows, cols);
+
+        let mut cs = Matrix::new_zero(rows, cols);
+
+        for i in 0..rows {
+            let mask = &mtx.row(i)[0..=i];
+            let soft = softmax(mask);
+
+            // Set each element in the row to the softmax mask
+            // Unset values will be zero-initialized by default
+            for j in 0..=i {
+                *cs.at_mut(i, j) = soft[j];
+            }
+        }
+
+        self.push(cs, NodeOrigin::CausalSoftmax(handle))
     }
 
     /// Computes the matrix multiplication of two given Matrices.
@@ -144,6 +192,22 @@ impl Tape {
         mtx.reshape(rows, cols);
 
         self.push(mtx, NodeOrigin::Reshape(handle))
+    }
+
+    pub fn transpose(&mut self, handle: usize) -> usize {
+        let mut mtx = self.values[handle].clone();
+
+        mtx.transpose();
+
+        self.push(mtx, NodeOrigin::Transpose(handle))
+    }
+
+    pub fn scale(&mut self, handle: usize, factor: f64) -> usize {
+        let mut mtx = self.values[handle].clone();
+
+        mtx.mult_scalar(factor);
+
+        self.push(mtx, NodeOrigin::Scale(handle, factor))
     }
 
     pub fn backward(&mut self, from: usize) {
@@ -283,6 +347,47 @@ impl Tape {
                     grad.raw_mut().add(g.raw());
                 }
 
+                // Backwards is passing the gradient back in the original, untransposed
+                // shape
+                NodeOrigin::Transpose(handle) => {
+                    let grad = &mut gradients[*handle];
+
+                    for r in 0..g.rows() {
+                        for c in 0..g.cols() {
+                            // Propagate the gradient back in the reverse transposed shape
+                            *grad.at_mut(c, r) += g.at(r, c);
+                        }
+                    }
+                }
+
+                // Backwards propagating the Scale operation scales the current node's gradient
+                // by the same factor then passes it back
+                NodeOrigin::Scale(handle, factor) => {
+                    let grad = &mut gradients[*handle];
+
+                    grad.apply_mtx(g, |a, b| a + factor * b);
+                }
+
+                // Backwards propagation of the causal softmax is the derivate of the softmax,
+                // but applied only to the triangle mask
+                NodeOrigin::CausalSoftmax(handle) => {
+                    let out_value = &self.values[i];
+                    let grad = &mut gradients[*handle];
+
+                    for row_id in 0..g.rows() {
+                        let mut s = 0.0;
+
+                        for mask in 0..=row_id {
+                            s += g.at(row_id, mask) * out_value.at(row_id, mask);
+                        }
+
+                        for j in 0..=row_id {
+                            *grad.at_mut(row_id, j) +=
+                                out_value.at(row_id, j) * (g.at(row_id, j) - s);
+                        }
+                    }
+                }
+
                 NodeOrigin::Leaf => (),
             }
         }
@@ -308,14 +413,30 @@ impl Tape {
         self.values.len()
     }
 
+    /// Truncate & Reset
     pub fn rewind(&mut self, keep: usize) {
+        self.truncate(keep);
+        self.reset_gradients();
+    }
+
+    /// Drop all nodes after a specific handle
+    pub fn truncate(&mut self, keep: usize) {
         self.values.truncate(keep);
         self.gradients.truncate(keep);
         self.origins.truncate(keep);
+    }
 
+    /// Reset all gradients to 0
+    pub fn reset_gradients(&mut self) {
         for gradient in self.gradients.iter_mut() {
             gradient.fill(0.0);
         }
+    }
+
+    /// Return a mutable reference to the given handle's value along with its
+    /// gradient for manual gradient updates (i.e. ADAM Optimization)
+    pub fn parameter_mut(&mut self, handle: usize) -> (&mut Matrix, &Matrix) {
+        (&mut self.values[handle], &self.gradients[handle])
     }
 
     pub fn value(&self, a: usize) -> &Matrix {
@@ -453,11 +574,74 @@ mod test {
 
         assert_eq!(tape.gradient(r).dim(), (2, 3));
         assert_close(tape.value(e).at(0, 0), 1.407606);
-        
+
         let grad = tape.gradient(a);
 
         assert_close(grad.at(0, 0), -0.454985);
         assert_close(grad.at(0, 1), 0.122364);
         assert_close(grad.at(0, 2), 0.332620);
+    }
+
+    #[test]
+    fn causal_softmax() {
+        let mut tape = Tape::new();
+
+        let mtx = tape.leaf(Matrix::new(3, 3, &[1.0; 9]));
+        let cs = tape.causal_softmax(mtx);
+
+        let cs_value = tape.value(cs);
+
+        assert_close(cs_value.at(0, 0), 1.0);
+        assert_close(cs_value.at(1, 0), 0.5);
+        assert_close(cs_value.at(2, 0), 1.0 / 3.0);
+        assert_close(cs_value.at(0, 2), 0.0);
+        assert_close(cs_value.at(1, 2), 0.0);
+    }
+
+    #[test]
+    fn transposition_gradients() {
+        let mut tape = Tape::new();
+
+        let u = tape.leaf(Matrix::new(1, 3, &[1.0, 2.0, 3.0]));
+        let v = tape.leaf(Matrix::new(1, 3, &[4.0, 5.0, 6.0]));
+
+        let u_trans = tape.transpose(u);
+        let p = tape.mat_mul(v, u_trans);
+
+        let p_val = tape.value(p);
+
+        assert_eq!(p_val.at(0, 0), 32.0);
+
+        tape.backward(p);
+
+        let grad_u = tape.gradient(u);
+        let grad_v = tape.gradient(v);
+
+        assert_close(grad_u.at(0, 0), 4.0);
+        assert_close(grad_u.at(0, 1), 5.0);
+        assert_close(grad_v.at(0, 0), 1.0);
+        assert_close(grad_v.at(0, 1), 2.0);
+    }
+
+    #[test]
+    fn cross_entropy_scale() {
+        let mut tape = Tape::new();
+
+        let mtx = tape.leaf(Matrix::new(2, 3, &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0]));
+        let sca = tape.scale(mtx, 0.5);
+        let ce = tape.cross_entropy(sca, &[0, 2]);
+
+        tape.backward(ce);
+
+        let loss = tape.value(ce).at(0, 0);
+
+        assert_close(loss, 1.407606);
+
+        let grad = tape.gradient(mtx);
+
+        assert_close(grad.at(0, 0), -0.227492);
+        assert_close(grad.at(0, 1), 0.061182);
+        assert_close(grad.at(1, 0), 0.022508);
+        assert_close(grad.at(1, 1), 0.061182);
     }
 }

@@ -5,3 +5,15 @@ edition = "2024"
 
 [dependencies]
 rand = "0.10.4"
+
+[lints.rust]
+dead_code = "allow"
+
+[[bin]]
+name = "mlp"
+path = "src/mlp.rs"
+
+[[bin]]
+name = "transformer"
+path = "src/transformer.rs"
+

@@ -1,5 +1,9 @@
 use std::fmt::Display;
 
+use rand::rngs::ThreadRng;
+
+use crate::math::uniform_n;
+
 pub trait VecOps {
     fn sum(&self) -> f64;
     fn add(&mut self, vec: &[f64]) -> &mut [f64];
@@ -85,6 +89,8 @@ impl Display for Matrix {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let max_cols = 10;
 
+        writeln!(f, "{} x {}", self.rows, self.cols)?;
+
         for i in 0..self.rows {
             write!(f, "[ ")?;
 
@@ -138,6 +144,20 @@ impl Matrix {
             cols,
             data: vec![val; rows * cols],
         }
+    }
+
+    pub fn new_uniform_rng(
+        rows: usize,
+        cols: usize,
+        low: f64,
+        high: f64,
+        rng: &mut ThreadRng,
+    ) -> Self {
+        Matrix::new(
+            rows,
+            cols,
+            uniform_n(rows * cols, low, high, rng).as_slice(),
+        )
     }
 
     pub fn new(rows: usize, cols: usize, data: &[f64]) -> Self {
@@ -215,6 +235,25 @@ impl Matrix {
 
     pub fn mult(&mut self, mtx: &Matrix) -> &mut Self {
         self.apply_mtx(mtx, |x, y| x * y)
+    }
+
+    pub fn transpose(&mut self) -> &mut Self {
+        let rows = self.rows;
+        let cols = self.cols;
+
+        let mut transposed: Vec<f64> = Vec::with_capacity(self.data.len());
+
+        for new_row in 0..cols {
+            for new_col in 0..rows {
+                transposed.push(self.at(new_col, new_row));
+            }
+        }
+
+        self.cols = rows;
+        self.rows = cols;
+        self.data = transposed;
+
+        self
     }
 
     pub fn mat_mul(&self, mtx: &Matrix) -> Self {
@@ -377,5 +416,16 @@ mod test {
         assert_eq!(result.at(0, 1), 22.0);
         assert_eq!(result.at(1, 0), 43.0);
         assert_eq!(result.at(1, 1), 50.0);
+    }
+
+    #[test]
+    fn it_transposes() {
+        let mut mtx = Matrix::new(2, 1, &[1.0, 2.0]);
+
+        mtx.transpose();
+
+        assert_eq!(mtx.dim(), (1, 2));
+        assert_eq!(mtx.at(0, 0), 1.0);
+        assert_eq!(mtx.at(0, 1), 2.0);
     }
 }

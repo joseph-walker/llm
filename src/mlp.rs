@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 mod autograd;
 mod encoder;
 mod math;
@@ -37,7 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let learning_rate = 0.1;
 
     // Training Parameters
-    let training_rounds = 5000;
+    let training_rounds = 20000;
     let sample_length = 512;
 
     let mut model = MLP::new(
