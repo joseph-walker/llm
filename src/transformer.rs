@@ -36,19 +36,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     let vocab_size = vocab.size();
 
     // Model Hyperparameters
-    let sequence_len = 32;
+    let sequence_len = 64;
     let embedding_size = 64;
     let learning_rate = 0.003;
+    let layers = 4;
 
     // Training Parameters
     let batch_size = 16;
-    let training_rounds = 20000;
+    let training_rounds = 50000;
 
     let mut model = Transformer::new(
         TransformerHyperParameters {
             sequence_len,
             embedding_size,
             learning_rate,
+            layers
         },
         vocab_size,
     );

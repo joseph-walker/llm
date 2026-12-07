@@ -54,6 +54,21 @@ impl Tape {
         }
     }
 
+    /// Merges the gradients of a list of tapes into the source tape
+    /// Intended to be used after forking a training batch
+    pub fn merge_gradients(&mut self, tapes: &[Tape]) {
+        for tape in tapes.iter() {
+            for i in 0..self.values.len() {
+                let grad = &mut self.gradients[i];
+
+                // The values and gradients can only be merged in if they match dimensions
+                assert_eq!(grad.dim(), tape.gradients[i].dim());
+
+                grad.add(&tape.gradients[i]);
+            }
+        }
+    }
+
     pub fn leaf(&mut self, mtx: Matrix) -> usize {
         self.push(mtx, NodeOrigin::Leaf)
     }
