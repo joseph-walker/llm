@@ -13,6 +13,14 @@ Really enjoys talking about whales. Gives you a result that almost look like Eng
 cargo run --bin transformer --release
 ```
 
+## Example Output
+
+>whales the squalists there-got with pleasing his soul, so
+scowings. The poor, sea. A fet way while play the moments in that's
+ques' hoabllest
+should be arroom of mind, and done. So an expressionary view ashore and invarawness of the itself. Take
+it, the worly Em
+
 ---
 
 [1] Has a dependency on `Rand` since Rust doesn't ship with an RNG, but I feel like that shouldn't count.
