@@ -36,8 +36,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let vocab_size = vocab.size();
 
     // Model Hyperparameters
-    let sequence_len = 16;
-    let embedding_size = 32;
+    let sequence_len = 32;
+    let embedding_size = 64;
     let learning_rate = 0.003;
 
     // Training Parameters

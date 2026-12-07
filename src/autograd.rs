@@ -33,6 +33,9 @@ enum NodeOrigin {
 
     /// Argument is a handle
     CausalSoftmax(usize),
+
+    /// Argument is a handle
+    Norm(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +213,22 @@ impl Tape {
         self.push(mtx, NodeOrigin::Scale(handle, factor))
     }
 
+    pub fn rms_norm(&mut self, handle: usize) -> usize {
+        let mut mtx = self.values[handle].clone();
+
+        for row in 0..mtx.rows() {
+            let n = mtx.cols() as f64;
+            let mean_square = mtx.row(row).iter().map(|x| f64::powi(*x, 2)).sum::<f64>() / n;
+            let r = f64::sqrt(mean_square + 1e-5);
+
+            for col in 0..mtx.cols() {
+                *mtx.at_mut(row, col) = mtx.at(row, col) / r;
+            }
+        }
+
+        self.push(mtx, NodeOrigin::Norm(handle))
+    }
+
     pub fn backward(&mut self, from: usize) {
         // Backward propagation must start from a scalar, i.e. a 1x1 Matrix
         assert_eq!(self.values[from].dim(), (1, 1));
@@ -290,25 +309,28 @@ impl Tape {
                     let b = &self.values[*handle_b];
 
                     let dim_n = a.rows();
-                    let dim_m = a.cols();
-                    let dim_k = b.cols();
 
                     // In place transposition & multiplication - grad * B_transpose
                     let a_grad = &mut gradients[*handle_a];
                     for i in 0..dim_n {
-                        for k in 0..dim_m {
-                            for j in 0..dim_k {
-                                *a_grad.at_mut(i, k) += g.at(i, j) * b.at(k, j);
-                            }
+                        let g_row = g.row(i);
+                        let a_grad_row = a_grad.row_mut(i);
+
+                        for (k, slot) in a_grad_row.iter_mut().enumerate() {
+                            // a_grad[i][k] += g[i][..] . b[k][..]
+                            *slot += g_row.iter().zip(b.row(k)).map(|(x, y)| x * y).sum::<f64>();
                         }
                     }
 
                     // In place transposition & multiplication - A_transpose * grad
                     let b_grad = &mut gradients[*handle_b];
                     for i in 0..dim_n {
-                        for k in 0..dim_m {
-                            for j in 0..dim_k {
-                                *b_grad.at_mut(k, j) += a.at(i, k) * g.at(i, j);
+                        let g_row = g.row(i);
+
+                        for (k, &a_ik) in a.row(i).iter().enumerate() {
+                            // b_grad[k][..] += a[i][k] * g[i][..]
+                            for (slot, &g_ij) in b_grad.row_mut(k).iter_mut().zip(g_row) {
+                                *slot += a_ik * g_ij;
                             }
                         }
                     }
@@ -384,6 +406,33 @@ impl Tape {
                         for j in 0..=row_id {
                             *grad.at_mut(row_id, j) +=
                                 out_value.at(row_id, j) * (g.at(row_id, j) - s);
+                        }
+                    }
+                }
+
+                NodeOrigin::Norm(handle) => {
+                    let input = &self.values[*handle];
+                    let output = &self.values[i];
+                    let grad = &mut gradients[*handle];
+
+                    let n = input.cols() as f64;
+
+                    for row in 0..input.rows() {
+                        let mean_square =
+                            input.row(row).iter().map(|&x| f64::powi(x, 2)).sum::<f64>() / n;
+                        let r = f64::sqrt(mean_square + 1e-5);
+
+                        let mut dot = 0.0;
+
+                        for col in 0..input.cols() {
+                            dot += g.at(row, col) * output.at(row, col);
+                        }
+
+                        for col in 0..input.cols() {
+                            let direct = g.at(row, col);
+                            let indirect = output.at(row, col) * dot / n;
+
+                            *grad.at_mut(row, col) += (direct - indirect) / r;
                         }
                     }
                 }
@@ -643,5 +692,24 @@ mod test {
         assert_close(grad.at(0, 1), 0.061182);
         assert_close(grad.at(1, 0), 0.022508);
         assert_close(grad.at(1, 1), 0.061182);
+    }
+
+    #[test]
+    fn norm_gradient() {
+        let mut tape = Tape::new();
+
+        let x = tape.leaf(Matrix::new(1, 2, &[3.0, 4.0]));
+        let v = tape.leaf(Matrix::new(2, 1, &[1.0, 0.0]));
+        let norm = tape.rms_norm(x);
+        let mult = tape.mat_mul(norm, v);
+
+        assert_close(tape.value(mult).at(0, 0), 0.848528);
+
+        tape.backward(mult);
+
+        let grad = tape.gradient(x);
+
+        assert_close(grad.at(0, 0), 0.181019);
+        assert_close(grad.at(0, 1), -0.135765);
     }
 }

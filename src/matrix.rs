@@ -258,7 +258,6 @@ impl Matrix {
 
     pub fn mat_mul(&self, mtx: &Matrix) -> Self {
         let dim_n = self.rows;
-        let dim_m = self.cols;
         let dim_k = mtx.cols;
 
         // Assert valid matrix multiplication dimensions
@@ -269,9 +268,15 @@ impl Matrix {
         // Matrix multiplication algorithm
         // Try not to stare at it too hard
         for i in 0..dim_n {
-            for k in 0..dim_m {
-                for j in 0..dim_k {
-                    *out.at_mut(i, j) += self.at(i, k) * mtx.at(k, j);
+            let a_row = self.row(i);
+            let out_row = out.row_mut(i);
+
+            for (k, &a_ik) in a_row.iter().enumerate() {
+                let b_row = mtx.row(k);
+
+                // out[i][..] += a[i][k] * b[k][..]
+                for (o, &b_kj) in out_row.iter_mut().zip(b_row) {
+                    *o += a_ik * b_kj;
                 }
             }
         }

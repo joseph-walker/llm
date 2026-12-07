@@ -3,6 +3,7 @@ mod encoder;
 mod math;
 mod matrix;
 mod models;
+mod adam;
 
 use std::error::Error;
 use std::fs::read_to_string;

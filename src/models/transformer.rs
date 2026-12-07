@@ -106,9 +106,10 @@ impl Transformer {
         let combined = self.tape.add(token_embeddings, position_embeddings);
 
         // Attention Block
-        let queries = self.tape.mat_mul(combined, self.w_q);
-        let keys = self.tape.mat_mul(combined, self.w_k);
-        let values = self.tape.mat_mul(combined, self.w_v);
+        let combined_norm = self.tape.rms_norm(combined);
+        let queries = self.tape.mat_mul(combined_norm, self.w_q);
+        let keys = self.tape.mat_mul(combined_norm, self.w_k);
+        let values = self.tape.mat_mul(combined_norm, self.w_v);
         let keys_trans = self.tape.transpose(keys);
         let scores = self.tape.mat_mul(queries, keys_trans);
         let scores_scaled = self.tape.scale(
@@ -120,12 +121,14 @@ impl Transformer {
         let attention_resid = self.tape.add(combined, attended);
 
         // MLP Block
-        let expanded = self.tape.mat_mul(attention_resid, self.w_1);
+        let attention_resid_norm = self.tape.rms_norm(attention_resid);
+        let expanded = self.tape.mat_mul(attention_resid_norm, self.w_1);
         let activation = self.tape.tanh(expanded);
         let projected = self.tape.mat_mul(activation, self.w_2);
         let output = self.tape.add(attention_resid, projected);
 
-        self.tape.mat_mul(output, self.w_out)
+        let output_norm = self.tape.rms_norm(output);
+        self.tape.mat_mul(output_norm, self.w_out)
     }
 
     pub fn train(&mut self, batch: Vec<(&[usize], &[usize])>) -> f64 {
